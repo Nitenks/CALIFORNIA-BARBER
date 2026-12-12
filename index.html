@@ -400,7 +400,7 @@ select.input{appearance:none;background-image:linear-gradient(45deg,transparent 
             <input id="cutPrice" class="amount" type="number" inputmode="numeric" min="1" step="500" placeholder="$0" aria-label="Precio del corte">
             <div id="recentCutPrices" class="chips"></div>
             <div class="field"><label>Pago</label><div id="cutPayments" class="pick"></div></div>
-            <div id="cutCashReceiverWrap" class="field hidden"><label>¿Quién recibió el efectivo?</label><div id="cutReceivers" class="pick two-c"><button class="on" data-v="barber">Yo</button><button data-v="house">La casa</button></div></div>
+            <div id="cutCashReceiverWrap" class="field hidden"><label>¿Quién recibió el efectivo?</label><div id="cutReceivers" class="pick two-c"><button class="on" data-v="barber">A mí</button><button data-v="house">La barbería</button></div></div>
             <button id="saveCutBtn" class="primary">Guardar corte</button>
           </div></div>
 
@@ -410,7 +410,7 @@ select.input{appearance:none;background-image:linear-gradient(45deg,transparent 
             <input id="productName" type="hidden">
             <div id="recentProducts" class="chips"></div>
             <div class="field"><label>Pago</label><div id="productPayments" class="pick"></div></div>
-            <div id="productCashReceiverWrap" class="field hidden"><label>¿Quién recibió el efectivo?</label><div id="productReceivers" class="pick two-c"><button class="on" data-v="barber">Yo</button><button data-v="house">La casa</button></div></div>
+            <div id="productCashReceiverWrap" class="field hidden"><label>¿Quién recibió el efectivo?</label><div id="productReceivers" class="pick two-c"><button class="on" data-v="barber">A mí</button><button data-v="house">La barbería</button></div></div>
             <button id="saveProductBtn" class="primary">Guardar producto</button>
             <div class="hint">Comisión de 10% solo desde $7.000</div>
             <button id="stockToggle" class="btn ghost" style="width:100%;margin-top:14px">Ver stock</button>
@@ -598,12 +598,12 @@ async function boot() {
     if (!st.profile) throw new Error('Tu usuario no tiene perfil asignado.');
     if (isOwner()) {
       [st.barbers, st.branches] = await Promise.all([
-        api('barbers?select=id,name,branch_id,active,monthly_rent&active=eq.true&order=name'),
+        api('barbers?select=id,name,branch_id,active,monthly_rent,commission_rate&active=eq.true&order=name'),
         api('branches?select=id,code,name&order=name')
       ]);
     } else if (st.profile.role === 'barber') {
       [st.barbers, st.branches] = await Promise.all([
-        api('barbers?select=id,name,branch_id,active,monthly_rent&id=eq.' + encodeURIComponent(st.profile.barber_id)),
+        api('barbers?select=id,name,branch_id,active,monthly_rent,commission_rate&id=eq.' + encodeURIComponent(st.profile.barber_id)),
         api('branches?select=id,code,name&order=name')
       ]);
     } else throw new Error('Tu cuenta está pendiente de habilitación.');
@@ -748,6 +748,10 @@ const cutEarned = x => x.base_commission != null ? Number(x.base_commission) : N
 
 const esArrendatario = b => Number(b?.monthly_rent || 0) > 0;
 const mesActual = () => cap(new Date().toLocaleDateString('es-CL', { month: 'long', year: 'numeric' }));
+const mesIso = () => iso().slice(0, 7) + '-01';
+// Arriendos de sillón cobrados dentro del período (por fecha de pago, hora local)
+const arriendosEn = r => (r.moves || []).filter(x => x.kind === 'arriendo' && x.settled_at && iso(new Date(x.settled_at)) >= r.from && iso(new Date(x.settled_at)) <= r.to)
+  .map(x => ({ ...x, branch_id: x.branch_id || barberOf(x.barber_id)?.branch_id || null }));
 
 // Caja de un barbero: saldo acumulado, no del período
 function cajaBarbero(moves) {
@@ -892,7 +896,7 @@ function renderInicio(r) {
     stat('Ticket promedio', money(m.ticket), 'por corte') +
     stat('Productos', m.nProds, money(m.prodSales), 'violet') +
     stat('Comisiones ganadas', money(m.earned), m.estimated ? 'estimadas al 50%' : 'cortes + productos') +
-    stat('Para la casa', money(m.house), 'después de comisiones', 'brass') +
+    stat('Para la casa', money(m.house + sum(scoped(arriendosEn(r)), 'amount')), sum(scoped(arriendosEn(r)), 'amount') ? 'incluye ' + money(sum(scoped(arriendosEn(r)), 'amount')) + ' de arriendos' : 'después de comisiones', 'brass') +
     stat('Ya cobrado por la casa', money(m.houseCollected), 'en caja', 'mint');
   // ranking de barberos
   const rows = barberRows(cuts, products).slice(0, 5), top = Math.max(1, ...rows.map(x => x.total));
@@ -964,7 +968,7 @@ function renderReport(el, b, cuts, products, r, owner) {
   const cj = r.moves ? cajaBarbero(misMoves) : null;
   const deuda = Number(st.debts?.[b.id]?.debt || 0);
   const arr = esArrendatario(b);
-  const mesIni = new Date().toISOString().slice(0, 7) + '-01';
+  const mesIni = mesIso();
   const pagado = sum((r.moves || []).filter(x => x.barber_id === b.id && x.kind === 'arriendo' && String(x.period || '').slice(0, 10) === mesIni), 'amount');
   const all = [...cuts.map(x => ({ ...x, _k:'cut' })), ...products.map(x => ({ ...x, _k:'prod' }))]
     .sort((a, z) => String(z.business_date).localeCompare(String(a.business_date)) || String(z.created_at).localeCompare(String(a.created_at)));
@@ -985,7 +989,7 @@ function renderReport(el, b, cuts, products, r, owner) {
           <div class="row" style="background:${pagado >= b.monthly_rent ? 'rgba(82,202,148,.06)' : 'rgba(239,118,118,.06)'}"><div class="t"><b>${mesActual()}</b><span>${pagado >= b.monthly_rent ? 'pagado' : pagado > 0 ? 'pago parcial' : 'sin pagar'}</span></div><span class="num amt ${pagado >= b.monthly_rent ? 'mint' : 'red'}" style="font-size:20px">${money(pagado)}</span></div>
         </div></div>` : `<div class="panel"><div class="row"><h2>Liquidación</h2></div>
         <div class="rows" style="border-top:1px solid var(--line)">
-          <div class="row"><div class="t"><b>Comisión ganada</b><span>${m.estimated ? 'estimada al 50%' : '50% cortes + 10% productos'}</span></div><span class="num amt">${money(m.earned)}</span></div>
+          <div class="row"><div class="t"><b>Comisión ganada</b><span>${m.estimated ? 'estimada al 50%' : Math.round(Number(b.commission_rate || 0.5) * 100) + '% cortes + 10% productos'}</span></div><span class="num amt">${money(m.earned)}</span></div>
           <div class="row"><div class="t"><b>Descontado de su deuda</b><span>efectivo que tenía sin entregar</span></div><span class="num amt red">${neg(m.recovered)}</span></div>
           <div class="row" style="background:rgba(82,202,148,.06)"><div class="t"><b>A pagar en mano</b><span>lo que se le entrega</span></div><span class="num amt mint" style="font-size:20px">${money(m.toPay)}</span></div>
         </div></div>`}
@@ -997,7 +1001,7 @@ function renderReport(el, b, cuts, products, r, owner) {
       <div class="row" style="background:${deuda > 0 ? 'rgba(239,118,118,.06)' : 'rgba(82,202,148,.06)'}"><div class="t"><b>Debe a la casa hoy</b><span>${deuda > 0 ? 'efectivo pendiente de entregar' : 'está al día'}</span></div><span class="num amt ${deuda > 0 ? 'red' : 'mint'}" style="font-size:20px">${money(deuda)}</span></div>
     </div></div>
     ${cj.ultimos.length ? `<div class="h2row"><h2>Sus movimientos de caja</h2><small>${plural(cj.nEntregas + cj.nRetiros, 'movimiento')} en total</small></div>
-    <div class="panel"><div class="rows">${cj.ultimos.map(x => `<div class="row"><div class="t"><b>${x.kind === 'retiro' ? 'Retiró' : 'Entregó'}</b><span>${stamp(x.settled_at)}${x.note ? ' · ' + esc(x.note) : ''}</span></div><span class="num amt ${x.kind === 'retiro' ? 'red' : 'mint'}">${x.kind === 'retiro' ? neg(x.amount) : money(x.amount)}</span></div>`).join('')}</div></div>` : ''}` : ''}
+    <div class="panel"><div class="rows">${cj.ultimos.map(x => `<div class="row"><div class="t"><b>${x.kind === 'retiro' ? 'Retiró' : x.kind === 'arriendo' ? 'Pagó arriendo' : 'Entregó'}</b><span>${stamp(x.settled_at)}${x.note ? ' · ' + esc(x.note) : ''}</span></div><span class="num amt ${x.kind === 'retiro' ? 'red' : 'mint'}">${x.kind === 'retiro' ? neg(x.amount) : money(x.amount)}</span></div>`).join('')}</div></div>` : ''}` : ''}
     <div class="h2row"><h2>Medios de pago</h2><small>${money(m.gross)}</small></div>
     <div class="panel">${methodsBlock(m)}</div>
     <div class="h2row"><h2>Detalle</h2><small>${plural(all.length, 'movimiento')}</small></div>
@@ -1074,7 +1078,7 @@ function openSettle(id) {
   wireInline(box, async (amount, note) => {
     if (amount > debt && !confirm(`La entrega (${money(amount)}) es mayor que la deuda (${money(debt)}). ¿Registrar igual?`)) return false;
     if (!confirm(`¿Registrar entrega de ${money(amount)} de ${name}?\n\nQueda guardada con fecha y no se puede editar.`)) return false;
-    try { await post('settlements', { barber_id: id, amount, note: note || null }); }
+    try { await post('settlements', { barber_id: id, branch_id: barberOf(id)?.branch_id || null, kind: 'entrega', amount, note: note || null }); }
     catch (e) { if (e.status === 404 || /settlements/i.test(e.message)) throw new Error('Falta la tabla "settlements" en Supabase.'); throw e; }
     toast(amount >= debt ? `${name} quedó al día` : `Entrega registrada · resta ${money(debt - amount)}`);
     return true;
@@ -1176,7 +1180,7 @@ function openCobroArriendo(btn) {
     if (!confirm(`¿Registrar ${money(amount)} de arriendo de ${name} por ${mesActual()}?`)) return false;
     const b = st.barbers.find(x => x.id === id);
     await post('settlements', { barber_id: id, branch_id: b?.branch_id || null, amount,
-      kind: 'arriendo', period: new Date().toISOString().slice(0, 7) + '-01',
+      kind: 'arriendo', period: mesIso(),
       note: note || ('Arriendo ' + mesActual()) });
     toast('Arriendo registrado');
     return true;
@@ -1219,10 +1223,11 @@ async function loadUtilidad() {
   const lines = groups.map(b => {
     const c = r.cuts.filter(x => x.branch_id === b.id), p = r.products.filter(x => x.branch_id === b.id);
     const ingresos = sum(c, 'price') + sum(p, 'price'), comision = sum(c, cutEarned) + sum(p, 'commission'), gastos = sum(exps.filter(x => x.branch_id === b.id), 'amount');
-    return { name: b.name, cortes: c.length, ingresos, comision, gastos, casa: ingresos - comision, util: ingresos - comision - gastos };
+    const arriendos = sum(arriendosEn(r).filter(x => x.branch_id === b.id), 'amount');
+    return { name: b.name, cortes: c.length, ingresos, comision, arriendos, gastos, casa: ingresos - comision + arriendos, util: ingresos - comision + arriendos - gastos };
   });
   const loose = st.branch === 'all' ? sum(exps.filter(x => !x.branch_id || !ids.includes(x.branch_id)), 'amount') : 0;
-  const tot = lines.reduce((a, l) => ({ ingresos: a.ingresos + l.ingresos, comision: a.comision + l.comision, gastos: a.gastos + l.gastos, casa: a.casa + l.casa, util: a.util + l.util, cortes: a.cortes + l.cortes }), { ingresos:0, comision:0, gastos:0, casa:0, util:0, cortes:0 });
+  const tot = lines.reduce((a, l) => ({ ingresos: a.ingresos + l.ingresos, comision: a.comision + l.comision, arriendos: a.arriendos + l.arriendos, gastos: a.gastos + l.gastos, casa: a.casa + l.casa, util: a.util + l.util, cortes: a.cortes + l.cortes }), { ingresos:0, comision:0, arriendos:0, gastos:0, casa:0, util:0, cortes:0 });
   tot.gastos += loose; tot.util -= loose;
   const est = r.cuts.length && !r.cuts.some(c => c.base_commission != null);
   $('pnlWarn').classList.toggle('hidden', !est && st.hasExpenses);
@@ -1230,10 +1235,11 @@ async function loadUtilidad() {
   const block = (l, title) => `<div class="panel"><div class="pl"><h3>${esc(title)}</h3>
     <div class="ln"><span>Ingresos · ${plural(l.cortes, 'corte')}</span><b class="num">${money(l.ingresos)}</b></div>
     <div class="ln"><span>Comisiones a barberos</span><b class="num red">${neg(l.comision)}</b></div>
+    ${l.arriendos ? `<div class="ln"><span>Arriendos de sillón cobrados</span><b class="num mint">${money(l.arriendos)}</b></div>` : ''}
     <div class="ln"><span>Queda para la casa</span><b class="num">${money(l.casa)}</b></div>
     <div class="ln"><span>Gastos</span><b class="num red">${neg(l.gastos)}</b></div>
     <div class="ln tot"><span>Utilidad</span><b class="num ${l.util >= 0 ? 'mint' : 'red'}">${money(l.util)}</b></div>
-    <div class="mg">Margen ${l.ingresos ? Math.round(l.util / l.ingresos * 100) : 0}% sobre ingresos</div></div></div>`;
+    <div class="mg">Margen ${(l.ingresos + (l.arriendos || 0)) ? Math.round(l.util / (l.ingresos + (l.arriendos || 0)) * 100) : 0}% sobre ingresos${l.arriendos ? " y arriendos" : ""}</div></div></div>`;
   $('pnlList').innerHTML = (lines.length > 1 ? block(tot, `Total · ${periodText()}`) : '') + lines.map(l => block(l, l.name)).join('')
     + (loose ? `<div class="panel"><div class="pl"><h3>Gastos generales</h3><div class="ln"><span>Sin sucursal, se descuentan del total</span><b class="num red">${neg(loose)}</b></div></div></div>` : '');
   // Lista de gastos
@@ -1273,15 +1279,36 @@ async function loadStock() {
     const sorted = [...rows].sort((a, z) => (isLow(z) - isLow(a)) || String(a.name).localeCompare(z.name));
     $('invRows').innerHTML = sorted.length ? sorted.map(x => `<div class="row" data-row="${esc(x.id)}"><div class="t"><b>${esc(x.name)}${x.kind === 'insumo' ? ' <span class="tag neu">insumo</span>' : ''}</b>
       <span>${x.kind === 'insumo' ? '' : money(x.price)}${x.cost ? ' · costo ' + money(x.cost) : ''}${x.cost && x.kind !== 'insumo' ? ' · margen ' + money(x.price - x.cost) : ''} · mínimo ${Number(x.min_stock)}</span></div>
-      <div class="r"><span class="num amt ${isLow(x) ? 'red' : 'mint'}" title="Unidades">${Number(x.stock)}</span><button class="btn sm" data-rep="${esc(x.id)}">${ico('plus')}Reponer</button><button class="btn icon danger" data-del-inv="${esc(x.id)}" aria-label="Quitar producto">${ico('trash')}</button></div></div>`).join('')
+      <div class="r"><span class="num amt ${isLow(x) ? 'red' : 'mint'}" title="Unidades">${Number(x.stock)}</span><button class="btn sm" data-edit-inv="${esc(x.id)}">Editar</button><button class="btn sm" data-rep="${esc(x.id)}">${ico('plus')}Reponer</button><button class="btn icon danger" data-del-inv="${esc(x.id)}" aria-label="Quitar producto">${ico('trash')}</button></div></div>`).join('')
       : emptyRow('Aún no hay productos. Agrega el primero con “Nuevo producto”.');
     $('invRows').querySelectorAll('[data-rep]').forEach(b => b.onclick = () => openRestock(b.dataset.rep));
+    $('invRows').querySelectorAll('[data-edit-inv]').forEach(b => b.onclick = () => openEditInventory(b.dataset.editInv));
     $('invRows').querySelectorAll('[data-del-inv]').forEach(b => b.onclick = () => deleteInventory(b));
   } catch (e) {
     $('invRows').innerHTML = '';
     $('stockWarn').innerHTML = 'No se pudo leer el stock. Revisa que exista la tabla <b>inventory</b> en Supabase. Detalle: ' + esc(e.message);
     $('stockWarn').classList.remove('hidden');
   }
+}
+function openEditInventory(id) {
+  const it = st.inventory.find(x => x.id == id); if (!it) return;
+  const box = openInline($('invRows').querySelector(`[data-row="${CSS.escape(String(id))}"]`), `
+    <div class="two"><div class="field"><label>Precio de venta</label><input class="input" data-f="price" type="number" min="0" step="100" value="${Number(it.price || 0)}"></div>
+    <div class="field"><label>Costo</label><input class="input" data-f="cost" type="number" min="0" step="100" value="${Number(it.cost || 0)}"></div></div>
+    <div class="two"><div class="field"><label>Stock contado (lo que hay físicamente)</label><input class="input" data-f="stock" type="number" min="0" step="1" value="${Math.max(0, Number(it.stock || 0))}"></div>
+    <div class="field"><label>Mínimo</label><input class="input" data-f="min_stock" type="number" min="0" step="1" value="${Number(it.min_stock || 0)}"></div></div>
+    <div class="acts"><button class="btn" data-x>Cancelar</button><button class="btn ok" data-ok>Guardar</button></div>`);
+  box.querySelector('[data-x]').onclick = () => box.remove();
+  const ok = box.querySelector('[data-ok]');
+  ok.onclick = async () => {
+    const v = {}; box.querySelectorAll('[data-f]').forEach(i => v[i.dataset.f] = Math.max(0, Math.round(Number(i.value) || 0)));
+    if (v.stock !== Number(it.stock) && !confirm(`¿Dejar ${it.name} en ${v.stock} unidades? Hoy dice ${Number(it.stock)}.`)) return;
+    ok.disabled = true;
+    try {
+      await api('inventory?id=eq.' + encodeURIComponent(id), { method:'PATCH', headers:{ Prefer:'return=minimal' }, body: JSON.stringify({ ...v, updated_at: new Date().toISOString() }) });
+      toast(`${it.name} actualizado`); loadStock();
+    } catch (e) { ok.disabled = false; toast(e.message, 'err'); }
+  };
 }
 function openRestock(id) {
   const it = st.inventory.find(x => x.id == id); if (!it) return;
@@ -1297,8 +1324,15 @@ function openRestock(id) {
     const add = Math.round(Number(amt.value));
     if (!add || add <= 0) return toast('Ingresa cuántas unidades', 'err');
     try {
-      await api('inventory?id=eq.' + encodeURIComponent(id), { method:'PATCH', headers:{ Prefer:'return=minimal' }, body: JSON.stringify({ stock: Number(it.stock) + add, updated_at: new Date().toISOString() }) });
-      toast(`${it.name}: ${Number(it.stock) + add} unidades`); loadStock();
+      let nuevo;
+      try { nuevo = await api('rpc/reponer_stock', { method: 'POST', body: JSON.stringify({ p_id: id, p_qty: add }) }); }
+      catch (e) {
+        if (!(e.status === 404 || /reponer_stock/i.test(e.message || ''))) throw e;
+        // Si aún no existe la función en Supabase, se usa el método anterior
+        nuevo = Number(it.stock) + add;
+        await api('inventory?id=eq.' + encodeURIComponent(id), { method:'PATCH', headers:{ Prefer:'return=minimal' }, body: JSON.stringify({ stock: nuevo, updated_at: new Date().toISOString() }) });
+      }
+      toast(`${it.name}: ${Number(nuevo)} unidades`); loadStock();
     } catch (e) { toast(e.message, 'err'); }
   };
 }
@@ -1349,14 +1383,19 @@ function remember(id, key) {
   if (v) $(id).querySelector(`[data-v="${v}"]`)?.click();
   $(id).querySelectorAll('button').forEach(b => b.addEventListener('click', () => { try { localStorage.setItem(key, b.dataset.v); } catch (_) {} }));
 }
-const receiver = (payment, cash) => payment === 'debit' ? 'house' : payment === 'transfer' ? 'barber' : cash;
+// Débito siempre entra a la casa. Efectivo y transferencia: el barbero indica quién lo recibió.
+const receiver = (payment, chosen) => payment === 'debit' ? 'house' : chosen;
+const showReceiver = (wrap, v) => {
+  $(wrap).classList.toggle('hidden', v !== 'cash' && v !== 'transfer');
+  const l = $(wrap).querySelector('label'); if (l) l.textContent = v === 'transfer' ? '¿A qué cuenta llegó la transferencia?' : '¿Quién recibió el efectivo?';
+};
 
 function initBarber() {
   setPreset('month');
   $('cutPayments').innerHTML = PAY_BTNS; $('productPayments').innerHTML = PAY_BTNS;
-  pickGroup('cutPayments', v => { st.pay.cut = v; $('cutCashReceiverWrap').classList.toggle('hidden', v !== 'cash'); });
+  pickGroup('cutPayments', v => { st.pay.cut = v; showReceiver('cutCashReceiverWrap', v); });
   pickGroup('cutReceivers', v => st.recv.cut = v);
-  pickGroup('productPayments', v => { st.pay.prod = v; $('productCashReceiverWrap').classList.toggle('hidden', v !== 'cash'); });
+  pickGroup('productPayments', v => { st.pay.prod = v; showReceiver('productCashReceiverWrap', v); });
   pickGroup('productReceivers', v => st.recv.prod = v);
   remember('cutPayments', 'cb_last_cut_method'); remember('productPayments', 'cb_last_prod_method');
   $('rtabs').querySelectorAll('button').forEach(b => b.onclick = () => {
@@ -1375,6 +1414,8 @@ function initBarber() {
 async function saveCut() {
   const price = Number($('cutPrice').value);
   if (!price || !st.pay.cut) return toast('Ingresa precio y medio de pago', 'err');
+  if (price < 1000) return toast('Ese precio es muy bajo. Revisa que no falten ceros.', 'err');
+  if (price > 60000 && !confirm(`¿Seguro que el corte cuesta ${money(price)}?`)) return;
   const b = $('saveCutBtn'); b.disabled = true;
   try {
     await post('cuts', { barber_id: st.profile.barber_id, price, payment_method: st.pay.cut, received_by: receiver(st.pay.cut, st.recv.cut) });
